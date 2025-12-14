@@ -60,6 +60,33 @@ function renderNextInput(nextInput, history) {
   }
 }
 
+/**
+ * Interleave anchored user notes into the pastRuns stream.
+ * - history items are runs 1..N
+ * - notesByAfterRun[k] are notes to appear after Past run k
+ *   (k=0 means before Past run 1 — useful if user adds notes before any runs exist)
+ */
+function interleaveNotesIntoRuns(history, notesByAfterRun) {
+  const out = [];
+
+  const preNotes = notesByAfterRun?.[0];
+  if (Array.isArray(preNotes) && preNotes.length) {
+    for (const note of preNotes) out.push({ __kind: "user_note", afterRun: 0, note });
+  }
+
+  for (let i = 0; i < history.length; i++) {
+    const runNumber = i + 1;
+    out.push(history[i]);
+
+    const notes = notesByAfterRun?.[runNumber];
+    if (Array.isArray(notes) && notes.length) {
+      for (const note of notes) out.push({ __kind: "user_note", afterRun: runNumber, note });
+    }
+  }
+
+  return out;
+}
+
 async function main() {
   await ensureDir(RUN_DIR);
 
@@ -67,7 +94,7 @@ async function main() {
 
   let state = {
     request: "",
-    notes: "",
+    notesByAfterRun: {}, // { [afterRun:number]: string[] } ; afterRun is 1-based (0 allowed)
     history: [],
     lastRun: null,
     step: 1,
@@ -84,7 +111,6 @@ async function main() {
     renderHeader(state.step);
     renderLastRun(state.lastRun);
 
-    // Phase 1: ensure request exists (still the same step pipeline; just a guard)
     if (!state.request) {
       state.request = await requireRequest(io);
       if (!state.request) {
@@ -93,15 +119,14 @@ async function main() {
       }
     }
 
-    // Phase 2: build + show next input (user examines this during update step)
+    const pastRunsWithNotes = interleaveNotesIntoRuns(state.history, state.notesByAfterRun);
     let nextInput = buildNextModelInput({
       userRequest: state.request,
-      userAppendix: state.notes,
-      pastRuns: state.history,
+      userAppendix: "",
+      pastRuns: pastRunsWithNotes,
     });
     renderNextInput(nextInput, state.history);
 
-    // Phase 3: update step (user can modify request/notes/reset while watching prompt update)
     process.stdout.write(menuText());
     const choice = (await io.askLine("> ")).trim().toLowerCase();
 
@@ -112,7 +137,14 @@ async function main() {
         "Append notes (these become additional context; they do not replace the request).",
         "."
       );
-      if (extra) state.notes = (state.notes ? state.notes + "\n" : "") + extra.trim();
+
+      const note = extra.trim();
+      if (note) {
+        const afterRun = state.history.length;
+        state.notesByAfterRun[afterRun] = state.notesByAfterRun[afterRun] || [];
+        state.notesByAfterRun[afterRun].push(note);
+      }
+
       continue;
     }
 
@@ -129,23 +161,21 @@ async function main() {
       );
       state.history = [];
       state.lastRun = null;
-      state.notes = "";
+      state.notesByAfterRun = {};
       if (maybeNewReq.trim()) state.request = maybeNewReq.trim();
       state.step = 1;
       continue;
     }
 
-    // Default: run next step
+    const pastRunsWithNotes2 = interleaveNotesIntoRuns(state.history, state.notesByAfterRun);
     nextInput = buildNextModelInput({
       userRequest: state.request,
-      userAppendix: state.notes,
-      pastRuns: state.history,
+      userAppendix: "",
+      pastRuns: pastRunsWithNotes2,
     });
 
-    // Phase 4: codegen
     const scriptCode = await generateOneOffScript({ modelInput: nextInput });
 
-    // Phase 5: write
     const filePath = await writeScriptFile({
       runDir: RUN_DIR,
       step: state.step,
@@ -153,10 +183,8 @@ async function main() {
     });
     process.stdout.write(`\nWrote one-off script:\n  ${path.relative(process.cwd(), filePath)}\n`);
 
-    // Phase 6: run + normalize
     const runResult = await runGeneratedScript(filePath, { rootDir: process.cwd() });
 
-    // Phase 7: append to history
     const withMeta = {
       ...runResult,
       meta: {
