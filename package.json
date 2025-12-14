@@ -1,6 +1,6 @@
 {
   "name": "anything-doer",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "A tiny CLI that loops:",
   "main": "cli.js",
   "scripts": {
