@@ -6,6 +6,9 @@
   "scripts": {
     "start": "node cli"
   },
+  "bin": {
+    "anything-doer": "cli.js"
+  },
   "author": "",
   "license": "ISC",
   "dependencies": {
